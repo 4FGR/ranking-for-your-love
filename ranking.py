@@ -3,11 +3,92 @@ import urllib.request
 from PyQt5.QtWidgets import (QApplication, QMainWindow, QWidget, QVBoxLayout,
                              QHBoxLayout, QPushButton, QLabel, QFileDialog,
                              QScrollArea, QColorDialog, QFrame, QInputDialog,
-                             QSlider, QLineEdit, QMessageBox)
-from PyQt5.QtCore import Qt, QMimeData, pyqtSignal
+                             QSlider, QLineEdit, QMessageBox, QLayout, QSizePolicy)
+from PyQt5.QtCore import Qt, QMimeData, pyqtSignal, QByteArray, QBuffer, QIODevice, QPoint, QRect, QSize
 from PyQt5.QtGui import QDrag, QPixmap, QColor, QImage
 
 
+# ---------- 自定义流式布局 ----------
+class FlowLayout(QLayout):
+    def __init__(self, parent=None, margin=0, spacing=-1):
+        super().__init__(parent)
+        self.setContentsMargins(margin, margin, margin, margin)
+        self.setSpacing(spacing)
+        self.itemList = []
+
+    def __del__(self):
+        item = self.takeAt(0)
+        while item:
+            item = self.takeAt(0)
+
+    def addItem(self, item):
+        self.itemList.append(item)
+
+    def count(self):
+        return len(self.itemList)
+
+    def itemAt(self, index):
+        if 0 <= index < len(self.itemList):
+            return self.itemList[index]
+        return None
+
+    def takeAt(self, index):
+        if 0 <= index < len(self.itemList):
+            return self.itemList.pop(index)
+        return None
+
+    def expandingDirections(self):
+        return Qt.Orientations(0)
+
+    def hasHeightForWidth(self):
+        return True
+
+    def heightForWidth(self, width):
+        return self.doLayout(QRect(0, 0, width, 0), True)
+
+    def setGeometry(self, rect):
+        super().setGeometry(rect)
+        self.doLayout(rect, False)
+
+    def sizeHint(self):
+        return self.minimumSize()
+
+    def minimumSize(self):
+        size = QSize()
+        for item in self.itemList:
+            size = size.expandedTo(item.minimumSize())
+        margins = self.contentsMargins()
+        size += QSize(margins.left() + margins.right(), margins.top() + margins.bottom())
+        return size
+
+    def doLayout(self, rect, testOnly):
+        x = rect.x() + self.contentsMargins().left()
+        y = rect.y() + self.contentsMargins().top()
+        lineHeight = 0
+
+        for item in self.itemList:
+            wid = item.widget()
+            spaceX = self.spacing() + wid.style().layoutSpacing(
+                QSizePolicy.PushButton, QSizePolicy.PushButton, Qt.Horizontal)
+            spaceY = self.spacing() + wid.style().layoutSpacing(
+                QSizePolicy.PushButton, QSizePolicy.PushButton, Qt.Vertical)
+            nextX = x + item.sizeHint().width() + spaceX
+            if nextX - spaceX > rect.right() + 1 and lineHeight > 0:
+                x = rect.x() + self.contentsMargins().left()
+                y = y + lineHeight + spaceY
+                nextX = x + item.sizeHint().width() + spaceX
+                lineHeight = 0
+
+            if not testOnly:
+                item.setGeometry(QRect(QPoint(x, y), item.sizeHint()))
+
+            x = nextX
+            lineHeight = max(lineHeight, item.sizeHint().height())
+
+        return y + lineHeight - rect.y() + self.contentsMargins().bottom()
+
+
+# ---------- 可点击标签 ----------
 class ClickableLabel(QLabel):
     clicked = pyqtSignal()
     def mousePressEvent(self, event):
@@ -16,6 +97,7 @@ class ClickableLabel(QLabel):
         super().mousePressEvent(event)
 
 
+# ---------- 可拖拽图片 ----------
 class DraggableImage(QLabel):
     def __init__(self, image_path=None, image_data=None, size=144):
         super().__init__()
@@ -60,6 +142,7 @@ class DraggableImage(QLabel):
         drag.exec_(Qt.MoveAction)
 
 
+# ---------- 垃圾桶区域 ----------
 class TrashArea(QFrame):
     def __init__(self, is_dark=True):
         super().__init__()
@@ -96,6 +179,7 @@ class TrashArea(QFrame):
             event.acceptProposedAction()
 
 
+# ---------- 可拖放区域（图片池 / 等级行） ----------
 class DropArea(QFrame):
     def __init__(self, row_height, alignment, is_dark=True, area_type="pool", tier_color="#ffffff"):
         super().__init__()
@@ -104,10 +188,9 @@ class DropArea(QFrame):
         self.current_height = row_height
         self.area_type = area_type
         self.tier_color = tier_color
-        self.main_layout = QHBoxLayout()
+        # 使用流式布局替换原有的 QHBoxLayout
+        self.main_layout = FlowLayout(self, margin=10, spacing=10)
         self.main_layout.setAlignment(alignment)
-        self.main_layout.setContentsMargins(15, 5, 15, 5)
-        self.main_layout.setSpacing(10)
         self.setLayout(self.main_layout)
         self.update_style()
 
@@ -135,9 +218,9 @@ class DropArea(QFrame):
                 c = QColor(self.tier_color)
                 bg = f"rgba({c.red()}, {c.green()}, {c.blue()}, 0.2)"
                 border = "none"
-        max_h_css = f"max-height: {self.current_height}px;" if self.area_type == "tier" else ""
+        # 移除固定的 min-height / max-height 限制，让流式布局自行计算高度
         self.setStyleSheet(
-            f"QFrame {{ border: {border}; min-height: {self.current_height}px; {max_h_css} background-color: {bg}; border-radius: 10px; }}")
+            f"QFrame {{ border: {border}; background-color: {bg}; border-radius: 10px; }}")
 
     def dragEnterEvent(self, event):
         if isinstance(event.source(), DraggableImage):
@@ -150,6 +233,7 @@ class DropArea(QFrame):
         if isinstance(source_widget, DraggableImage):
             target_widget = self.childAt(event.pos())
             if isinstance(target_widget, DraggableImage) and target_widget != source_widget:
+                # 交换两个图片的位置
                 source_layout = source_widget.parentWidget().layout()
                 target_layout = target_widget.parentWidget().layout()
                 source_idx = source_layout.indexOf(source_widget)
@@ -163,12 +247,10 @@ class DropArea(QFrame):
 
         mime = event.mimeData()
         current_size = int(self.window().current_row_height * 0.9)
-        # 优先处理浏览器直接拖出的图片数据（QImage）
         if mime.hasImage():
             image = QImage(mime.imageData())
             if not image.isNull():
                 pixmap = QPixmap.fromImage(image)
-                # 转换为字节数据以兼容DraggableImage构造
                 ba = QByteArray()
                 buffer = QBuffer(ba)
                 buffer.open(QIODevice.WriteOnly)
@@ -180,7 +262,7 @@ class DropArea(QFrame):
                     img.deleteLater()
                 event.acceptProposedAction()
                 return
-        # 处理 URL 拖入（从网页/本地文件）
+
         if mime.hasUrls():
             for url in mime.urls():
                 if url.isLocalFile():
@@ -209,6 +291,7 @@ class DropArea(QFrame):
             event.acceptProposedAction()
 
 
+# ---------- 等级行 ----------
 class TierRow(QWidget):
     def __init__(self, name, color_hex, row_height, is_dark=True):
         super().__init__()
@@ -256,6 +339,7 @@ class TierRow(QWidget):
             self.update_style()
 
 
+# ---------- 主窗口 ----------
 class TierListApp(QMainWindow):
     def __init__(self):
         super().__init__()
@@ -287,7 +371,7 @@ class TierListApp(QMainWindow):
         title_l.setSpacing(0)
         self.title_edit = QLineEdit("我的排行榜")
         self.title_edit.setAlignment(Qt.AlignCenter)
-        self.author_edit = QLineEdit("by~ ")
+        self.author_edit = QLineEdit("by  ~")
         self.author_edit.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
         title_l.addWidget(self.title_edit)
         title_l.addWidget(self.author_edit)
