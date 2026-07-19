@@ -22,7 +22,12 @@ class FlowLayout(QLayout):
             item = self.takeAt(0)
 
     def addItem(self, item):
-        self.itemList.append(item)
+        self.insertItem(-1, item)
+
+    def insertItem(self, index, item):
+        if index < 0 or index > len(self.itemList):
+            index = len(self.itemList)
+        self.itemList.insert(index, item)
 
     def count(self):
         return len(self.itemList)
@@ -68,6 +73,8 @@ class FlowLayout(QLayout):
 
         for item in self.itemList:
             wid = item.widget()
+            if not wid:
+                continue
             spaceX = self.spacing() + wid.style().layoutSpacing(
                 QSizePolicy.PushButton, QSizePolicy.PushButton, Qt.Horizontal)
             spaceY = self.spacing() + wid.style().layoutSpacing(
@@ -188,7 +195,6 @@ class DropArea(QFrame):
         self.current_height = row_height
         self.area_type = area_type
         self.tier_color = tier_color
-        # 使用流式布局替换原有的 QHBoxLayout
         self.main_layout = FlowLayout(self, margin=10, spacing=10)
         self.main_layout.setAlignment(alignment)
         self.setLayout(self.main_layout)
@@ -218,7 +224,6 @@ class DropArea(QFrame):
                 c = QColor(self.tier_color)
                 bg = f"rgba({c.red()}, {c.green()}, {c.blue()}, 0.2)"
                 border = "none"
-        # 移除固定的 min-height / max-height 限制，让流式布局自行计算高度
         self.setStyleSheet(
             f"QFrame {{ border: {border}; background-color: {bg}; border-radius: 10px; }}")
 
@@ -233,18 +238,43 @@ class DropArea(QFrame):
         if isinstance(source_widget, DraggableImage):
             target_widget = self.childAt(event.pos())
             if isinstance(target_widget, DraggableImage) and target_widget != source_widget:
-                # 交换两个图片的位置
-                source_layout = source_widget.parentWidget().layout()
-                target_layout = target_widget.parentWidget().layout()
-                source_idx = source_layout.indexOf(source_widget)
-                target_idx = target_layout.indexOf(target_widget)
-                source_layout.insertWidget(source_idx, target_widget)
-                target_layout.insertWidget(target_idx, source_widget)
-            else:
-                self.main_layout.addWidget(source_widget)
-            event.acceptProposedAction()
-            return
+                # 交换两个图片所在的布局
+                src_layout = source_widget.parentWidget().layout()
+                tgt_layout = target_widget.parentWidget().layout()
+                if src_layout is None or tgt_layout is None:
+                    event.ignore()
+                    return
 
+                # 暂缓布局更新，防止布局在修改过程中重绘导致崩溃
+                src_layout.setEnabled(False)
+                tgt_layout.setEnabled(False)
+
+                # 从布局中移除控件（不销毁）
+                src_layout.removeWidget(source_widget)
+                tgt_layout.removeWidget(target_widget)
+
+                # 将控件加入对方布局
+                # 注意：需要先将控件设为空父对象，否则 addWidget 会认为父对象已存在而产生警告
+                source_widget.setParent(None)
+                target_widget.setParent(None)
+                tgt_layout.addWidget(source_widget)
+                src_layout.addWidget(target_widget)
+
+                # 恢复布局更新并刷新
+                src_layout.setEnabled(True)
+                tgt_layout.setEnabled(True)
+                src_layout.update()
+                tgt_layout.update()
+
+                event.acceptProposedAction()
+                return
+            else:
+                # 没有碰撞到其他图片，直接移动到当前区域
+                self.main_layout.addWidget(source_widget)
+                event.acceptProposedAction()
+                return
+
+        # 处理从外部拖入的图片（文件/网络/剪贴板）
         mime = event.mimeData()
         current_size = int(self.window().current_row_height * 0.9)
         if mime.hasImage():
